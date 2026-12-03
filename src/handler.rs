@@ -1,7 +1,8 @@
 //! The glTF extension handler: reads each texture's KTX2 file and swaps it in for the PNG's image.
 
+use std::any::Any;
 use std::collections::BTreeMap;
-use std::fmt;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bevy::asset::{Handle, LoadContext};
@@ -11,34 +12,30 @@ use bevy::image::{CompressedImageFormats, Image, ImageSampler, ImageSamplerDescr
 use bevy::log::error;
 
 use crate::EXTENSION;
+use crate::fault::{BasisuFault, BasisuFaults, BasisuRule};
+use crate::rules::{self, Refusal, refuse};
 use crate::sampler::texture_sampler;
-
-/// The media type the extension requires of its images.
-const KTX2_MIME_TYPE: &str = "image/ktx2";
-
-/// The formats a UASTC KTX2 file can be transcoded to. A device with none of them has no target, and
-/// Bevy's transcoder then sizes its slices by the wrong format and panics, so no file is handed to it.
-const TRANSCODE_TARGETS: CompressedImageFormats =
-    CompressedImageFormats::BC.union(CompressedImageFormats::ASTC_LDR).union(CompressedImageFormats::ETC2);
 
 /// Reads the `KHR_texture_basisu` textures of every glTF the loader reads.
 ///
 /// [`BasisuPlugin`](crate::BasisuPlugin) registers it. The loader clones it for each load, so what it holds
 /// between the two hooks belongs to one glTF.
 ///
-/// 1. [`on_root`](GltfExtensionHandler::on_root): every texture with the extension has its KTX2 file read
-///    from the GLB's binary chunk and transcoded to the device's format. The sampler is the one Bevy builds
-///    for the PNG; whether the image is sRGB is what the KTX2 file itself says.
+/// 1. [`on_root`](GltfExtensionHandler::on_root): every texture with the extension has its KTX2 file checked
+///    against the rules of [`BasisuRule`], read from the GLB's binary chunk and transcoded to the device's
+///    format. The sampler is the one Bevy builds for the PNG; whether the image is sRGB is what the KTX2
+///    file itself says, which the rules have already held to the material slot that uses it.
 /// 2. The first [`on_material`](GltfExtensionHandler::on_material): each image is added under its texture's
 ///    label (`Texture{n}`). Bevy added the PNG-decoded image under that label just before, and a second
 ///    asset under a label replaces the first and **keeps its handle**.
 ///
-/// A texture it cannot read stays as its PNG, and the reason is logged with `error!`, naming the file, the
-/// texture and the rule.
+/// A texture that breaks a rule stays as its PNG: the handler cannot fail a load, so the refusal is recorded in
+/// [`BasisuFaults`] and logged with `error!`, naming the file, the texture and the rule.
 #[derive(Clone)]
 pub struct BasisuGltfHandler {
     formats: CompressedImageFormats,
     default_sampler: Arc<Mutex<ImageSamplerDescriptor>>,
+    faults: BasisuFaults,
     /// The images read by `on_root`, by texture index, until `on_material` hands them to the loader.
     decoded: BTreeMap<usize, Image>,
     replaced: bool,
@@ -48,54 +45,12 @@ impl BasisuGltfHandler {
     pub(crate) fn new(
         formats: CompressedImageFormats,
         default_sampler: Arc<Mutex<ImageSamplerDescriptor>>,
+        faults: BasisuFaults,
     ) -> Self {
-        Self { formats, default_sampler, decoded: BTreeMap::new(), replaced: false }
+        Self { formats, default_sampler, faults, decoded: BTreeMap::new(), replaced: false }
     }
-}
 
-/// Why a texture's KTX2 file was not read. The texture keeps its PNG.
-#[derive(Debug)]
-enum Problem {
-    /// The device can sample none of BC, ASTC or ETC2.
-    NoTranscodeTarget,
-    /// The extension's `source` is missing or is not an index.
-    SourceNotAnIndex,
-    /// `source` names no image.
-    NoSuchImage(usize),
-    /// The image is a file or a data URI; the crate reads images from the GLB's binary chunk.
-    ImageNotInBinaryChunk(usize),
-    /// The image's media type is not `image/ktx2`.
-    NotKtx2(String),
-    /// The image's buffer is not the GLB's binary chunk, or the view runs past it.
-    ViewOutsideChunk(usize),
-    /// The file is not a KTX2 file.
-    Header(String),
-    /// Bevy's transcoder refused the file.
-    Transcode(String),
-}
-
-impl fmt::Display for Problem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NoTranscodeTarget => {
-                write!(f, "the device supports none of BC, ASTC or ETC2, which a UASTC file transcodes to")
-            }
-            Self::SourceNotAnIndex => write!(f, "the {EXTENSION} extension has no `source` index"),
-            Self::NoSuchImage(source) => write!(f, "`source` {source} names no image"),
-            Self::ImageNotInBinaryChunk(source) => {
-                write!(f, "image {source} is a file or a data URI, not a view into the GLB's binary chunk")
-            }
-            Self::NotKtx2(mime) => write!(f, "the image's media type is `{mime}`, not `{KTX2_MIME_TYPE}`"),
-            Self::ViewOutsideChunk(source) => {
-                write!(f, "image {source}'s buffer view is not inside the GLB's binary chunk")
-            }
-            Self::Header(why) => write!(f, "not a KTX2 file: {why}"),
-            Self::Transcode(why) => write!(f, "the transcoder refused it: {why}"),
-        }
-    }
-}
-
-impl BasisuGltfHandler {
+    /// The image of one texture, or the first rule it breaks.
     fn decode(
         &self,
         gltf: &gltf::Gltf,
@@ -103,50 +58,44 @@ impl BasisuGltfHandler {
         extension: &gltf::json::Value,
         settings: &GltfLoaderSettings,
         default_sampler: &ImageSamplerDescriptor,
-    ) -> Result<Image, Problem> {
-        if !self.formats.intersects(TRANSCODE_TARGETS) {
-            return Err(Problem::NoTranscodeTarget);
-        }
-        let source = extension
-            .get("source")
-            .and_then(gltf::json::Value::as_u64)
-            .and_then(|source| usize::try_from(source).ok())
-            .ok_or(Problem::SourceNotAnIndex)?;
-        let image = gltf.document.images().nth(source).ok_or(Problem::NoSuchImage(source))?;
-        let gltf::image::Source::View { view, mime_type } = image.source() else {
-            return Err(Problem::ImageNotInBinaryChunk(source));
-        };
-        if mime_type != KTX2_MIME_TYPE {
-            return Err(Problem::NotKtx2(mime_type.to_owned()));
-        }
-        let bytes = view_bytes(gltf, &view).ok_or(Problem::ViewOutsideChunk(source))?;
-        // The extension makes the file's transfer function mandatory: sRGB for colour, linear for data.
-        let is_srgb = transfer_is_srgb(bytes)?;
+    ) -> Result<Image, Refusal> {
+        rules::check_transcode_target(self.formats)?;
+        let source = rules::check_source_is_an_index(extension)?;
+        let image = rules::check_image_exists(gltf, source)?;
+        let (view, mime_type) = rules::check_image_in_binary_chunk(&image, source)?;
+        rules::check_mime_type(mime_type, source)?;
+        let bytes = rules::check_view_inside_chunk(gltf, &view, source)?;
+        let reader = rules::check_is_a_ktx2_file(bytes)?;
+        let header = reader.header();
+        rules::check_is_uastc(&reader)?;
+        rules::check_is_two_dimensional(&header)?;
+        rules::check_side_is_a_multiple_of_four(&header)?;
+        rules::check_chain_is_full(&header)?;
+        rules::check_level_sizes(&reader, &header)?;
+        let is_srgb = rules::check_transfer_against_slots(&reader, &rules::slots_of(gltf, texture.index()))?;
         let sampler = texture_sampler(texture, default_sampler, settings.override_sampler);
-        Image::from_buffer(
-            bytes,
-            ImageType::MimeType(mime_type),
-            self.formats,
-            is_srgb,
-            ImageSampler::Descriptor(sampler),
-            settings.load_materials,
-        )
-        .map_err(|why| Problem::Transcode(why.to_string()))
+        // Bevy's transcoder can panic on a payload that passes every rule (its slices are sized by the header, not by
+        // what a Zstandard frame decodes to), and a panic in a loader task leaves the load pending for good. A
+        // refusal that is recorded is better than a game that never finishes loading.
+        let transcoded = panic::catch_unwind(AssertUnwindSafe(|| {
+            Image::from_buffer(
+                bytes,
+                ImageType::MimeType(mime_type),
+                self.formats,
+                is_srgb,
+                ImageSampler::Descriptor(sampler),
+                settings.load_materials,
+            )
+        }));
+        match transcoded {
+            Ok(Ok(image)) => Ok(image),
+            Ok(Err(why)) => Err(refuse(BasisuRule::TranscodeRefused, why.to_string())),
+            Err(payload) => Err(refuse(
+                BasisuRule::TranscodeRefused,
+                format!("the transcoder panicked: {}", panic_message(payload.as_ref())),
+            )),
+        }
     }
-}
-
-/// The bytes of a buffer view inside the GLB's binary chunk.
-fn view_bytes<'a>(gltf: &'a gltf::Gltf, view: &gltf::buffer::View<'_>) -> Option<&'a [u8]> {
-    if !matches!(view.buffer().source(), gltf::buffer::Source::Bin) {
-        return None;
-    }
-    let blob = gltf.blob.as_deref()?;
-    blob.get(view.offset()..view.offset().checked_add(view.length())?)
-}
-
-fn transfer_is_srgb(bytes: &[u8]) -> Result<bool, Problem> {
-    let reader = ktx2::Reader::new(bytes).map_err(|why| Problem::Header(why.to_string()))?;
-    Ok(reader.transfer_function() == Some(ktx2::TransferFunction::SRGB))
 }
 
 impl GltfExtensionHandler for BasisuGltfHandler {
@@ -172,8 +121,11 @@ impl GltfExtensionHandler for BasisuGltfHandler {
                 Ok(image) => {
                     self.decoded.insert(texture.index(), image);
                 }
-                Err(problem) => {
-                    error!("{}: texture {} keeps its PNG: {problem}", load_context.path(), texture.index())
+                Err(Refusal { rule, detail }) => {
+                    let file = load_context.path().to_string();
+                    let fault = BasisuFault { file, texture: texture.index(), rule, detail };
+                    error!("{fault}");
+                    self.faults.record(fault);
                 }
             }
         }
@@ -196,4 +148,13 @@ impl GltfExtensionHandler for BasisuGltfHandler {
             load_context.add_labeled_asset(GltfAssetLabel::Texture(index).to_string(), image);
         }
     }
+}
+
+/// The text of a panic payload: Rust's own panics carry a `&str` or a `String`.
+fn panic_message(payload: &(dyn Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("(no message)")
 }
