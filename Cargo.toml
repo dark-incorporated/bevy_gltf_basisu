@@ -15,7 +15,19 @@ categories = ["game-development", "graphics"]
 include = ["/src/**", "/Cargo.toml", "/README.md", "/CHANGELOG.md", "/LICENSE-*"]
 
 [dependencies]
-# None yet: the handler arrives in the next commit.
+# The engine, trimmed to the features the crate's code names. CI runs a plain `cargo build` (no
+# dev-dependencies) first, so a hole in this list cannot hide behind the tests' features.
+bevy = { version = "0.20.0", default-features = false, features = [
+    "std",                    # `Vec`, `String` and the std-only error types
+    "bevy_log",               # `error!` for a texture that is left as its PNG
+    "bevy_asset",             # `LoadContext`, which the glTF hooks receive, and `RenderAssetUsages`
+    "bevy_image",             # `Image::from_buffer` and the compressed-format support the loader reads
+    "bevy_gltf",              # `GltfExtensionHandler`, and the `gltf` crate for the texture table
+    "ktx2",                   # Bevy's KTX2 reader inside `Image::from_buffer`
+    "zstd_rust",              # the zstd-compressed levels golem's KTX2 files carry (pure Rust)
+    "basis-universal",        # the UASTC transcoder: golem's KTX2 files are UASTC, which no GPU samples
+] }                           # https://github.com/bevyengine/bevy — the engine
+ktx2 = "0.5"                  # the file's own header: the transfer function says whether it is sRGB
 
 [lints.rust]
 missing_docs = "warn"
@@ -31,3 +43,21 @@ expect_used = "warn"
 
 [package.metadata.docs.rs]
 all-features = true
+
+[dev-dependencies]
+bevy = { version = "0.20.0", default-features = false, features = [
+    "std",
+    "bevy_log",
+    "bevy_asset",
+    "bevy_image",
+    "bevy_gltf",
+    "bevy_mesh",              # `Mesh` and `SkinnedMeshInverseBindposes`, which the loader names
+    "bevy_world_serialization",
+    "ktx2",
+    "zstd_rust",
+    "basis-universal",
+    "png",                    # the fixture's fallback images are PNG, which the stock loader reads
+    "serialize",              # `WorldSerializationPlugin`, which spawns the loaded scene
+    "reflect_auto_register",  # every component a glTF scene spawns is registered, as under `DefaultPlugins`
+] }                           # the same features plus what the fixture and the scene need
+sha2 = "0.10"                 # pins the fixture to the file golem wrote

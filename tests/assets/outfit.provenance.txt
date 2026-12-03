@@ -1,0 +1,16 @@
+outfit.glb: a finished GLB written by Ladvien/golem_mcp's dress_character.
+
+  sha256   4692ae052f218dab64864763bce8de034bec92933a802dad147762bc55efbe14
+  bytes    1893972
+  made by  golem_mcp PR #95 (feat/ktx2-dress 9805d6b, merged as b0d43c6): dressing._dress, the real worker, then
+           texture_finish.finish_textures (ktx 4.4.2). Its metadata.json names 318e781, the commit the branch
+           started from: the run was made before the commit.
+  input    teen_female_fullbody_mixamo (Quaternius' artist-rigged teen), height from the file
+  outfit   top (stripes 0.04 m, accent #e8e0d0, piping 0.004 m #2a2a2a, colour #5a6b7a),
+           legwear (check 0.05 m, accent #555b66, fade 0.3, colour #3b3f46),
+           belt (#4a3322), boots (#2b1d14); seed 0, no palette
+  command  PYTHONPATH=src python /tmp/gm/k4.py worker_surfaced     (scratch script around dressing._dress)
+
+Its five textures, in glTF order: linear 256² (9 levels), colour atlas 916² (10, sRGB), linear 916² (10),
+colour atlas 1336² (11, sRGB), linear 256² (9). Each has its PNG as `source` and its KTX2 under
+KHR_texture_basisu; the extension is in extensionsUsed, not extensionsRequired.
