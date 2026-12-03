@@ -4,14 +4,12 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use std::time::{Duration, Instant};
+mod common;
 
-use bevy::MinimalPlugins;
-use bevy::app::App;
-use bevy::asset::{AssetApp, AssetPlugin, AssetServer, Assets, Handle, LoadState};
-use bevy::gltf::{Gltf, GltfAssetLabel, GltfMaterial, GltfPlugin};
-use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats, Image, ImagePlugin};
-use bevy_gltf_basisu::{BasisuPlugin, EXTENSION};
+use bevy::asset::Handle;
+use bevy::image::CompressedImageFormats;
+use bevy_gltf_basisu::{BasisuRule, EXTENSION};
+use common::{Loaded, family};
 use sha2::{Digest, Sha256};
 
 const FIXTURE: &str = "outfit.glb";
@@ -23,10 +21,17 @@ const FIXTURE_BYTES: usize = 1_893_972;
 /// occlusion textures, which are linear.
 const TEXTURES: [(u32, u32, bool); 5] =
     [(256, 9, false), (916, 10, true), (916, 10, false), (1336, 11, true), (256, 9, false)];
-const WAIT: Duration = Duration::from_secs(60);
+
+fn load(with_plugin: bool, formats: CompressedImageFormats) -> Loaded {
+    common::load(FIXTURE, TEXTURES.len(), with_plugin, formats)
+}
+
+fn load_labelled_first(with_plugin: bool, formats: CompressedImageFormats) -> Loaded {
+    common::load_labelled_first(FIXTURE, TEXTURES.len(), with_plugin, formats)
+}
 
 fn fixture_path() -> String {
-    format!("{}/tests/assets/{FIXTURE}", env!("CARGO_MANIFEST_DIR"))
+    format!("{}/{FIXTURE}", common::assets_dir())
 }
 
 fn fixture_bytes() -> Vec<u8> {
@@ -62,74 +67,6 @@ fn ktx2_headers() -> Vec<(u32, u32, u32, bool)> {
             )
         })
         .collect()
-}
-
-/// A headless app with `GltfPlugin`, loaded with the fixture: `formats` is what the renderer would report, and
-/// the crate's plugin is added after it when `with_plugin` is set.
-struct Loaded {
-    app: App,
-    gltf: Handle<Gltf>,
-    /// The handles taken by label *before* the glTF loaded.
-    textures: Vec<Handle<Image>>,
-}
-
-fn load(with_plugin: bool, formats: CompressedImageFormats) -> Loaded {
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        AssetPlugin {
-            file_path: format!("{}/tests/assets", env!("CARGO_MANIFEST_DIR")),
-            ..Default::default()
-        },
-        ImagePlugin::default(),
-        GltfPlugin::default(),
-    ));
-    // The scene types a GLB load names.
-    app.init_asset::<bevy::mesh::Mesh>().init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
-    app.add_plugins(bevy::world_serialization::WorldSerializationPlugin);
-    app.insert_resource(CompressedImageFormatSupport(formats));
-    if with_plugin {
-        app.add_plugins(BasisuPlugin);
-    }
-    app.finish();
-    app.cleanup();
-    let server = app.world().resource::<AssetServer>().clone();
-    let textures: Vec<Handle<Image>> =
-        (0..TEXTURES.len()).map(|n| server.load(GltfAssetLabel::Texture(n).from_asset(FIXTURE))).collect();
-    let gltf: Handle<Gltf> = server.load(FIXTURE);
-    let started = Instant::now();
-    loop {
-        app.update();
-        let loaded = matches!(server.load_state(&gltf), LoadState::Loaded)
-            && textures.iter().all(|texture| matches!(server.load_state(texture), LoadState::Loaded));
-        if loaded {
-            break;
-        }
-        assert!(started.elapsed() < WAIT, "the fixture did not load in {WAIT:?}");
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    Loaded { app, gltf, textures }
-}
-
-impl Loaded {
-    fn image(&self, texture: &Handle<Image>) -> &Image {
-        self.app.world().resource::<Assets<Image>>().get(texture).expect("the texture is loaded")
-    }
-
-    fn materials(&self) -> Vec<&GltfMaterial> {
-        let gltf = self.app.world().resource::<Assets<Gltf>>().get(&self.gltf).expect("the glTF is loaded");
-        let materials = self.app.world().resource::<Assets<GltfMaterial>>();
-        gltf.materials
-            .iter()
-            .map(|material| materials.get(material).expect("the material is loaded"))
-            .collect()
-    }
-}
-
-/// `BC`, `ASTC` or `ETC2`, from a transcoded image's format.
-fn family(image: &Image) -> String {
-    let name = format!("{:?}", image.texture_descriptor.format);
-    ["Bc7", "Astc", "Etc2"].into_iter().find(|family| name.starts_with(family)).unwrap_or(&name).to_owned()
 }
 
 #[test]
@@ -235,11 +172,33 @@ fn formats_are_chosen_by_capability() {
     }
 }
 
+/// A device with no format to transcode to: every texture stays as its PNG, is recorded, and nothing panics
+/// (Bevy's own transcoder does, for the target an uncompressed fallback would use).
+#[test]
+fn no_usable_format_keeps_every_png_and_records_it() {
+    let loaded = load(true, CompressedImageFormats::NONE);
+    let faults = loaded.faults().all();
+    assert_eq!(faults.len(), TEXTURES.len(), "{faults:?}");
+    for (n, fault) in faults.iter().enumerate() {
+        assert_eq!((fault.texture, fault.rule), (n, BasisuRule::NoTranscodeTarget), "{fault}");
+        assert_eq!(fault.file, FIXTURE);
+    }
+    for (n, texture) in loaded.textures.iter().enumerate() {
+        assert_eq!(loaded.image(texture).texture_descriptor.mip_level_count, 1, "texture {n}");
+    }
+}
+
+/// With every rule held, the plugin records nothing.
+#[test]
+fn a_good_fixture_records_no_fault() {
+    assert!(load(true, CompressedImageFormats::BC).faults().is_empty());
+}
+
 /// The replacement relies on Bevy's `add_labeled_asset` reusing the handle of the PNG-decoded asset, which
 /// the `bevy_asset` source calls accidental. A Bevy bump that changes it fails here.
 #[test]
 fn the_replacement_keeps_the_handle() {
-    let loaded = load(true, CompressedImageFormats::BC);
+    let loaded = load_labelled_first(true, CompressedImageFormats::BC);
     // The handles were taken by label before the load finished and resolve to the KTX2 images.
     for (n, texture) in loaded.textures.iter().enumerate() {
         assert_eq!(loaded.image(texture).texture_descriptor.mip_level_count, TEXTURES[n].1, "texture {n}");

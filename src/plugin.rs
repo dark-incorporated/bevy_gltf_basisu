@@ -6,6 +6,7 @@ use bevy::gltf::extensions::GltfExtensionHandlers;
 use bevy::image::CompressedImageFormatSupport;
 use bevy::log::error;
 
+use crate::fault::BasisuFaults;
 use crate::handler::BasisuGltfHandler;
 
 /// Teaches Bevy's glTF loader `KHR_texture_basisu`: registers a [`BasisuGltfHandler`].
@@ -14,14 +15,24 @@ use crate::handler::BasisuGltfHandler;
 /// the renderer can sample ([`CompressedImageFormatSupport`], which the renderer sets in its own `finish`)
 /// and the glTF loader's default sampler, as `GltfPlugin` does. If either is missing it logs an `error!`
 /// and registers nothing, so every texture loads from its PNG.
+///
+/// It inserts [`BasisuFaults`], where the handler records each texture it leaves as its PNG.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BasisuPlugin;
 
 impl Plugin for BasisuPlugin {
-    fn build(&self, _app: &mut App) {}
+    fn build(&self, app: &mut App) {
+        app.init_resource::<BasisuFaults>();
+    }
 
     fn finish(&self, app: &mut App) {
         let world = app.world();
+        let Some(faults) = world.get_resource::<BasisuFaults>().cloned() else {
+            error!(
+                "BasisuPlugin: no `BasisuFaults`, which its own `build` inserts. KTX2 images are not read."
+            );
+            return;
+        };
         let Some(formats) = world.get_resource::<CompressedImageFormatSupport>().map(|support| support.0)
         else {
             error!(
@@ -43,6 +54,6 @@ impl Plugin for BasisuPlugin {
             );
             return;
         };
-        handlers.0.write_blocking().push(Box::new(BasisuGltfHandler::new(formats, default_sampler)));
+        handlers.0.write_blocking().push(Box::new(BasisuGltfHandler::new(formats, default_sampler, faults)));
     }
 }

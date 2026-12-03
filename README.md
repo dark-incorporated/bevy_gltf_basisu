@@ -34,8 +34,28 @@ Every texture the extension names is transcoded to the device's format (BC7, AST
 chain, sRGB or linear as its KTX2 file says, and replaces the PNG-decoded image **under the same handle**. A
 glTF without the extension loads as it always did.
 
-**Not yet:** the refusal rules for a KTX2 file that breaks the extension, and a record of them (a texture that
-cannot be read stays as its PNG and is logged with `error!`).
+## Faults
+
+A glTF loader's extension handler cannot fail a load. A texture whose KTX2 file breaks a rule **stays as its
+PNG**, is logged with `error!` naming the file, the texture and the rule, and is recorded in the `BasisuFaults`
+resource, one `BasisuFault { file, texture, rule, detail }` each. The rules (`BasisuRule`):
+
+| Rule | The texture is refused when |
+|---|---|
+| `NoTranscodeTarget` | the device supports none of BC, ASTC or ETC2 |
+| `SourceNotAnIndex`, `NoSuchImage` | the extension's `source` is not an index, or names no image |
+| `ImageNotInBinaryChunk`, `ViewOutsideChunk` | the image is a file, a data URI or in another buffer; or its view runs past the GLB's binary chunk |
+| `NotKtx2Mime`, `NotAKtx2File` | the media type is not `image/ktx2`; the bytes are not a KTX2 file |
+| `NotUastc` | the file is ETC1S or raw, has a Vulkan format, or is BasisLZ supercompressed |
+| `NotTwoDimensional` | it is an array, a cube map or a volume |
+| `SideNotMultipleOfFour` | a side is not a multiple of the 4 x 4 UASTC block |
+| `ChainNotFull` | it has fewer levels than `floor(log2(longest side)) + 1` (or 0, "build them at run time") |
+| `LevelSizeWrong` | a level's size is not what that side needs (16 bytes a block) |
+| `TransferDisagreesWithSlot` | the file is sRGB in a data slot, or linear in a base colour or emissive slot |
+| `TranscodeRefused` | Bevy's transcoder returned an error, or panicked, on a file that passed every rule |
+
+`ChainNotFull` is stricter than the extension, which says a full pyramid "SHOULD" be present when a sampler
+minifies: the crate replaces a PNG for its chain, so a file without one is the PNG's problem again.
 
 ## Licence
 

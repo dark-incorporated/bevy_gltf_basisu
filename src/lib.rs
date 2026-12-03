@@ -20,13 +20,34 @@
 //! ```
 //!
 //! A file whose texture has no `KHR_texture_basisu` extension loads as it always did.
+//!
+//! # Faults
+//!
+//! A handler cannot fail a load, so a texture whose KTX2 file breaks a rule of [`BasisuRule`] (not UASTC, not
+//! a full mip chain, a side that is not a multiple of 4, a transfer function that disagrees with the material
+//! slot, and the rest), or a device with no format to transcode to, **stays as its PNG**. Each one is an
+//! `error!` naming the file, the texture and the rule, and one entry in the [`BasisuFaults`] resource:
+//!
+//! ```no_run
+//! use bevy::prelude::*;
+//! use bevy_gltf_basisu::BasisuFaults;
+//!
+//! fn report(faults: Res<BasisuFaults>) {
+//!     for fault in faults.all() {
+//!         warn!("{} keeps its PNG: {}", fault.file, fault.rule);
+//!     }
+//! }
+//! ```
 
 #![forbid(unsafe_code)]
 
+mod fault;
 mod handler;
 mod plugin;
+mod rules;
 mod sampler;
 
+pub use fault::{BasisuFault, BasisuFaults, BasisuRule};
 pub use handler::BasisuGltfHandler;
 pub use plugin::BasisuPlugin;
 
