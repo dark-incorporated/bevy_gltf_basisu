@@ -223,3 +223,19 @@ fn the_replacement_keeps_the_handle() {
     }
     assert!(used > 0);
 }
+
+/// Added where `GltfPlugin` is not, the plugin has nothing to register with: it logs and registers nothing.
+#[test]
+fn the_plugin_without_a_gltf_plugin_registers_nothing_and_does_not_panic() {
+    use bevy::MinimalPlugins;
+    use bevy::app::App;
+    use bevy::gltf::extensions::GltfExtensionHandlers;
+    use bevy::image::CompressedImageFormatSupport;
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins);
+    app.insert_resource(CompressedImageFormatSupport(CompressedImageFormats::BC));
+    app.add_plugins(bevy_gltf_basisu::BasisuPlugin);
+    app.finish();
+    app.cleanup();
+    assert!(app.world().get_resource::<GltfExtensionHandlers>().is_none());
+}

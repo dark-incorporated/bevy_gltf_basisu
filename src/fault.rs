@@ -120,11 +120,12 @@ impl fmt::Display for BasisuFault {
     }
 }
 
-/// Every texture the handler has refused, one [`BasisuFault`] each, in the order the loads happened.
+/// The textures the handler has refused, one [`BasisuFault`] each: for every file, those of its latest load.
 ///
 /// [`BasisuPlugin`](crate::BasisuPlugin) inserts it. The loader reads on its own threads and cannot touch the
 /// world, so the resource shares one list with the handler: it is a handle, and a clone sees the same faults.
-/// A glTF loaded again records its faults again.
+/// A glTF loaded again replaces its faults, so a file read twice (Bevy does that when a glTF and one of its
+/// labels are asked for in the same frame) has one fault per texture, and a file that was fixed has none.
 #[derive(Resource, Clone, Default, Debug)]
 pub struct BasisuFaults(Arc<Mutex<Vec<BasisuFault>>>);
 
@@ -149,12 +150,39 @@ impl BasisuFaults {
         self.lock().clear();
     }
 
-    pub(crate) fn record(&self, fault: BasisuFault) {
-        self.lock().push(fault);
+    /// Makes `faults` the faults of `file`: what an earlier load of the same file recorded is dropped. The
+    /// loader can read one file twice at once (see the README), and a file that is loaded again after it was
+    /// fixed must not keep its old faults. One lock covers the swap, so two loads of a file cannot interleave.
+    pub(crate) fn replace(&self, file: &str, faults: Vec<BasisuFault>) {
+        let mut all = self.lock();
+        all.retain(|fault| fault.file != file);
+        all.extend(faults);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<BasisuFault>> {
         // A panic while the list was held cannot leave it half-written: the only writes are `push` and `clear`.
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fault(file: &str, texture: usize) -> BasisuFault {
+        BasisuFault { file: file.into(), texture, rule: BasisuRule::ChainNotFull, detail: String::new() }
+    }
+
+    #[test]
+    fn a_files_faults_are_those_of_its_latest_load() {
+        let faults = BasisuFaults::default();
+        faults.replace("a.glb", vec![fault("a.glb", 0), fault("a.glb", 1)]);
+        faults.replace("b.glb", vec![fault("b.glb", 0)]);
+        // the same file read again: the same faults, not twice
+        faults.replace("a.glb", vec![fault("a.glb", 0), fault("a.glb", 1)]);
+        assert_eq!(faults.len(), 3);
+        // the file fixed: its faults go, the other file's stay
+        faults.replace("a.glb", vec![]);
+        assert_eq!(faults.all(), [fault("b.glb", 0)]);
     }
 }

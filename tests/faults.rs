@@ -129,10 +129,11 @@ fn a_refused_texture_does_not_take_its_neighbour_with_it() {
     assert_eq!(loaded.image(&loaded.textures[1]).texture_descriptor.mip_level_count, 1, "the refused one");
 }
 
-/// Bevy's transcoder panics on a Zstandard payload that decodes shorter than its level says, and a panic in a
-/// loader task leaves the load pending for good (the test would time out). The handler turns it into a refusal.
+/// Bevy's transcoder panics on a Zstandard payload that decodes shorter than its level says, and Bevy
+/// ends a loader that panics with `Failed(AssetLoaderPanic)`, so the whole glTF would be lost (the test would wait
+/// for a load that failed). The handler turns the panic into a refusal and the texture keeps its PNG.
 #[test]
-fn a_transcoder_panic_is_a_refusal_not_a_hang() {
+fn a_transcoder_panic_is_a_refusal_not_a_failed_gltf() {
     let loaded = load(&path("payload_decodes_short"), 1, true, CompressedImageFormats::BC);
     let faults = loaded.faults().all();
     assert_eq!(faults.len(), 1, "{faults:?}");

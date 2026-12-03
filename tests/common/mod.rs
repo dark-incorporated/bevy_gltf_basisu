@@ -28,7 +28,7 @@ pub struct Loaded {
 
 /// A headless app with `GltfPlugin`, ready to load: `formats` is what the renderer would report; the crate's plugin
 /// is added after `GltfPlugin` when `with_plugin` is set.
-fn app(with_plugin: bool, formats: CompressedImageFormats) -> App {
+pub fn app(with_plugin: bool, formats: CompressedImageFormats) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -48,7 +48,7 @@ fn app(with_plugin: bool, formats: CompressedImageFormats) -> App {
     app
 }
 
-fn update_until(app: &mut App, what: &str, mut done: impl FnMut(&App) -> bool) {
+pub fn update_until(app: &mut App, what: &str, mut done: impl FnMut(&App) -> bool) {
     let started = Instant::now();
     while !done(app) {
         app.update();

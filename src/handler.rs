@@ -75,8 +75,8 @@ impl BasisuGltfHandler {
         let is_srgb = rules::check_transfer_against_slots(&reader, &rules::slots_of(gltf, texture.index()))?;
         let sampler = texture_sampler(texture, default_sampler, settings.override_sampler);
         // Bevy's transcoder can panic on a payload that passes every rule (its slices are sized by the header, not by
-        // what a Zstandard frame decodes to), and a panic in a loader task leaves the load pending for good. A
-        // refusal that is recorded is better than a game that never finishes loading.
+        // what a Zstandard frame decodes to), and Bevy ends a loader that panics with `Failed(AssetLoaderPanic)`: the
+        // whole glTF, not just this texture, would not load. A refusal that is recorded keeps the PNG.
         let transcoded = panic::catch_unwind(AssertUnwindSafe(|| {
             Image::from_buffer(
                 bytes,
@@ -115,6 +115,8 @@ impl GltfExtensionHandler for BasisuGltfHandler {
             Some(sampler) => sampler.clone(),
             None => self.default_sampler.lock().unwrap_or_else(PoisonError::into_inner).clone(),
         };
+        let file = load_context.path().to_string();
+        let mut refused = Vec::new();
         for texture in gltf.document.textures() {
             let Some(extension) = texture.extension_value(EXTENSION) else { continue };
             match self.decode(gltf, &texture, extension, settings, &default_sampler) {
@@ -122,13 +124,13 @@ impl GltfExtensionHandler for BasisuGltfHandler {
                     self.decoded.insert(texture.index(), image);
                 }
                 Err(Refusal { rule, detail }) => {
-                    let file = load_context.path().to_string();
-                    let fault = BasisuFault { file, texture: texture.index(), rule, detail };
+                    let fault = BasisuFault { file: file.clone(), texture: texture.index(), rule, detail };
                     error!("{fault}");
-                    self.faults.record(fault);
+                    refused.push(fault);
                 }
             }
         }
+        self.faults.replace(&file, refused);
     }
 
     fn on_material(
