@@ -57,8 +57,8 @@ For every texture that names the extension the crate:
 
 1. reads the KTX2 file from the GLB's binary chunk;
 2. checks it against the rules below;
-3. transcodes it with Bevy's own UASTC transcoder to what the device samples (BC7, ASTC 4×4 or ETC2; with BC and ETC2 both
-   available it is BC7), keeping every mip level;
+3. transcodes it with Bevy's own UASTC transcoder to what the device samples, keeping every mip level. The order is
+   Bevy's: **ASTC 4×4 first, then BC7, then ETC2**, the first the device supports (see "Which format a device gets");
 4. replaces the PNG-decoded image **under the same handle**: a `Handle<Image>` taken from the glTF, from a
    `GltfMaterial` or by `GltfAssetLabel::Texture(n)` resolves to the KTX2 image once the glTF has loaded.
 
@@ -128,6 +128,18 @@ reads (`tests/duplicate_loads.rs`, Bevy 0.20.1):
 
 When the loader reads the file twice, the handler runs twice, so the `error!` line appears twice; the resource
 holds one fault. A file loaded again after it was fixed has no faults.
+
+## Which format a device gets
+
+Bevy 0.20.1 picks the target in `bevy_image::ktx2::get_transcoded_formats`: for RGB and RGBA data, ASTC 4×4 if the device
+supports `ASTC_LDR`, otherwise BC7 if it supports `BC`, otherwise ETC2. Its source says why: UASTC transcodes losslessly to
+ASTC 4×4, and ASTC takes the same 128 bits per block as BC7. So a device that has both ASTC and BC gets ASTC, and one
+that has BC and ETC2 gets BC7.
+
+Observed, in the golem render acceptance (`golem_mcp` PR for A1, `tools/bevy_look`): an Apple M4 Pro on Metal reports
+`ASTC_LDR | ASTC_HDR | BC | ETC2`, and every texture of three finished outfits loaded as ASTC 4×4 (sRGB on the colour atlas
+only, 9 to 11 mip levels, no fault). The BC7 and ETC2 paths were not drawn on a GPU. `BasisuFaults` and the `BasisuRule::NoTranscodeTarget`
+rule are unchanged: a device with none of the three is still refused by name.
 
 ## Limits
 

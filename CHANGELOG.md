@@ -4,6 +4,10 @@ All notable changes to this crate are recorded here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Documentation
+
+- **Which format a device gets.** The README says the order is Bevy's, ASTC 4×4 first, then BC7, then ETC2 (it had said BC7 wins when BC and ETC2 are both there, and was silent on ASTC), with the observation that decided it: an Apple M4 Pro on Metal reports `ASTC_LDR | ASTC_HDR | BC | ETC2` and every texture of three finished outfits loaded as ASTC 4×4.
+
 ## [0.1.0] - not yet published
 
 The first release: a glTF's KTX2 mip chains reach Bevy 0.20.
