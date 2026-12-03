@@ -1,0 +1,63 @@
+# CI for bevy_gltf_basisu. Every job runs on the self-hosted runner labelled `big`.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: fmt + clippy + doc
+    runs-on: [self-hosted, big]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo doc --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  build:
+    name: build (standalone) + test
+    needs: lint
+    runs-on: [self-hosted, big]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # A plain `cargo build` takes no dev-dependencies, so it compiles what a consumer actually gets:
+      # a Bevy feature the library needs but only the tests turn on would fail here.
+      - name: Build with only the declared features
+        run: cargo build
+
+      - uses: taiki-e/install-action@nextest
+      - name: Test
+        run: cargo nextest run --no-fail-fast
+
+      # nextest does not run doctests.
+      - name: Doctests
+        run: cargo test --doc
+
+  msrv:
+    name: build on the declared MSRV
+    needs: lint
+    runs-on: [self-hosted, big]
+    steps:
+      - uses: actions/checkout@v4
+      # Keep this version equal to `rust-version` in Cargo.toml.
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - run: cargo build

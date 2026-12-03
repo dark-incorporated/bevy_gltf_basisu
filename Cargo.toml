@@ -1,0 +1,33 @@
+[package]
+name = "bevy_gltf_basisu"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+description = "KHR_texture_basisu for Bevy's glTF loader: the KTX2 mip chains a glTF carries beside its PNGs are read through the glTF extension hook and replace the one-mip PNG images."
+license = "MIT OR Apache-2.0"
+authors = ["C. Thomas Brittain <cthomasbrittain@yahoo.com>"]
+repository = "https://github.com/dark-incorporated/bevy_gltf_basisu"
+documentation = "https://docs.rs/bevy_gltf_basisu"
+readme = "README.md"
+keywords = ["bevy", "gltf", "ktx2", "basisu", "texture"]
+categories = ["game-development", "graphics"]
+# Everything a consumer needs and nothing else; `tests/` (the fixture) never ships.
+include = ["/src/**", "/Cargo.toml", "/README.md", "/CHANGELOG.md", "/LICENSE-*"]
+
+[dependencies]
+# None yet: the handler arrives in the next commit.
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+unwrap_used = "warn"
+expect_used = "warn"
+
+[package.metadata.docs.rs]
+all-features = true
